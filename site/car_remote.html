@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car remote</title>
+<style>
+  :root{color-scheme:light dark;--bg:#e8edf2;--fg:#14233b;--key:#fff;--go:#f5b700;--stop:#c92a2a}
+  @media (prefers-color-scheme:dark){:root{--bg:#14233b;--fg:#eef2f7;--key:#243756}}
+  body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;text-align:center}
+  main{max-width:380px;margin:auto}
+  button{font:inherit;font-weight:700;border:0;border-radius:14px;background:var(--key);color:var(--fg);cursor:pointer}
+  button:focus-visible{outline:3px solid var(--go)}
+  #connect{padding:14px 24px;background:var(--go);color:#14233b}
+  .pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:20px 0}
+  .pad button{aspect-ratio:1;font-size:2rem;touch-action:none;user-select:none;-webkit-user-select:none}
+  .pad button.on{background:var(--go);color:#14233b}
+  .pad button[data-c="S"]{background:var(--stop);color:#fff;font-size:1.2rem}
+</style>
+</head>
+<body>
+<main>
+  <h1>Car remote</h1>
+  <button id="connect">Connect to car</button>
+  <p id="status" role="status">Not connected</p>
+
+  <div class="pad">
+    <span></span>
+    <button data-c="F" aria-label="Forward">↑</button>
+    <span></span>
+    <button data-c="L" aria-label="Spin left">←</button>
+    <button data-c="S">Stop</button>
+    <button data-c="R" aria-label="Spin right">→</button>
+    <span></span>
+    <button data-c="B" aria-label="Backward">↓</button>
+    <span></span>
+  </div>
+
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let tx = null, timer = null, queue = Promise.resolve();
+
+const say = text => $('status').textContent = text;
+
+// Writes are queued because BLE allows only one at a time
+function send(c) {
+  queue = queue.then(async () => {
+    if (!tx) return;
+    const data = new TextEncoder().encode(c);
+    if (tx.properties.writeWithoutResponse) await tx.writeValueWithoutResponse(data);
+    else await tx.writeValue(data);
+  }).catch(e => say('Send failed: ' + e.message));
+}
+
+$('connect').onclick = async () => {
+  if (!navigator.bluetooth) {
+    say('This browser has no Web Bluetooth. Use Chrome or Edge.');
+    return;
+  }
+  try {
+    // 0xFFE0 / 0xFFE1 are the HM-10 defaults
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true, optionalServices: [0xffe0]
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      tx = null; release(); say('Disconnected. Connect again.');
+    });
+    say('Connecting…');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0xffe0);
+    const chars = await service.getCharacteristics();
+    tx = chars.find(c => c.properties.writeWithoutResponse || c.properties.write);
+    if (!tx) {
+      say('No writable channel. Found: ' + chars.map(c => c.uuid.slice(4, 8)).join(', '));
+      return;
+    }
+    say('Connected to ' + (device.name || 'car') + ' on ' + tx.uuid.slice(4, 8));
+  } catch (e) {
+    say('Could not connect: ' + e.message);
+  }
+};
+
+function release() {
+  clearInterval(timer);
+  timer = null;
+  document.querySelectorAll('.on').forEach(b => b.classList.remove('on'));
+  send('S');
+}
+
+function press(c) {
+  release();
+  if (c === 'S') return;
+  document.querySelector(`[data-c="${c}"]`).classList.add('on');
+  send(c);
+  timer = setInterval(() => send(c), 200);
+}
+
+document.querySelectorAll('.pad button').forEach(b => {
+  b.addEventListener('pointerdown', () => press(b.dataset.c));
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev =>
+    b.addEventListener(ev, () => { if (b.classList.contains('on')) release(); }));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+const keys = {ArrowUp:'F', ArrowDown:'B', ArrowLeft:'L', ArrowRight:'R', ' ':'S'};
+addEventListener('keydown', e => {
+  if (!keys[e.key]) return;
+  e.preventDefault();
+  if (!e.repeat) press(keys[e.key]);
+});
+addEventListener('keyup', e => { if (keys[e.key]) release(); });
+addEventListener('blur', release);
+document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+
+</script>
+</body>
+</html>
